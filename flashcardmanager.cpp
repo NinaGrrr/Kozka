@@ -20,18 +20,48 @@ void FlashcardManager::odwrocFiszke()
     emit odwrocenieZmienione();
 }
 
-void FlashcardManager::nastepnaFiszka()
+void FlashcardManager::losujFiszke()
 {
     if (m_nieprzejrzaneIndeksy.empty()) {
         m_koniecNauki = true;
+        m_czyOdwrocona = false;
         emit koniecNaukiZmieniony();
+        emit odwrocenieZmienione();
+        emit postepZmieniony();
         return;
     }
+
     int wylosowanaPozycja = QRandomGenerator::global()->bounded(static_cast<int>(m_nieprzejrzaneIndeksy.size()));
     m_aktualnyIndeks = m_nieprzejrzaneIndeksy[wylosowanaPozycja];
+
     m_nieprzejrzaneIndeksy[wylosowanaPozycja] = m_nieprzejrzaneIndeksy.back();
     m_nieprzejrzaneIndeksy.pop_back();
+
     aktualizujStanDlaEkranu();
+    emit postepZmieniony();
+}
+
+void FlashcardManager::znamFiszke()
+{
+    // Fiszka została już usunięta z wektora podczas losowania,
+    // więc po prostu losujemy następną.
+    losujFiszke();
+}
+
+void FlashcardManager::nieZnamFiszki()
+{
+    // Użytkownik nie pamięta, więc zwracamy indeks z powrotem do puli.
+    m_nieprzejrzaneIndeksy.push_back(m_aktualnyIndeks);
+    losujFiszke();
+}
+
+double FlashcardManager::pobierzPostep() const
+{
+    if (m_talia.empty()) return 0.0;
+    if (m_koniecNauki) return 1.0;
+
+    // Dodajemy +1, bo aktualnie wyświetlana fiszka jest wyrzucona z wektora
+    return 1.0 - (static_cast<double>(m_nieprzejrzaneIndeksy.size() + 1) / m_talia.size());
 }
 
 // --- WEWNĘTRZNA LOGIKA ---
@@ -91,7 +121,8 @@ void FlashcardManager::wczytajZPliku(const QString &sciezka)
             m_nieprzejrzaneIndeksy.push_back(i);
         }
         emit koniecNaukiZmieniony();
-        nastepnaFiszka(); // Od razu losujemy pierwszą fiszkę z worka
+        losujFiszke(); // Od razu losujemy pierwszą fiszkę z worka
         qDebug() << "SUKCES: Załadowano fiszek:" << m_talia.size();
     }
 }
+
