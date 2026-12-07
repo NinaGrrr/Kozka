@@ -27,6 +27,8 @@ qt_add_qml_module(appKozka
     URI Kozka
     QML_FILES
         Main.qml
+        QML_FILES MenuPage.qml
+        QML_FILES StudyPage.qml
 )
 
 # Qt for iOS sets MACOSX_BUNDLE_GUI_IDENTIFIER automatically since Qt 6.1.

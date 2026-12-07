@@ -1,11 +1,17 @@
 #include "flashcardmanager.h"
 #include <QDebug>
 #include <QRandomGenerator>
+#include <QDir>
+#include <QFileInfo>
+#include <QJsonParseError>
+#include <QRegularExpression>
+#include <QStandardPaths>
 
 FlashcardManager::FlashcardManager(QObject *parent)
     : QObject(parent), m_aktualnyIndeks(0), m_czyOdwrocona(false), m_koniecNauki(false)
 {
-    wczytajZPliku(":/fiszki.json");
+    inicjalizujFolderTalii();
+    odswiezListeTalii();
 }
 
 // --- GETTERY (QML używa ich, gdy odbierze sygnał NOTIFY) ---
@@ -13,6 +19,8 @@ QString FlashcardManager::pobierzSlowo() const { return m_aktualneSlowo; }
 QString FlashcardManager::pobierzTlumaczenie() const { return m_aktualneTlumaczenie; }
 bool FlashcardManager::pobierzCzyOdwrocona() const { return m_czyOdwrocona; }
 bool FlashcardManager::pobierzKoniecNauki() const { return m_koniecNauki; }
+QStringList FlashcardManager::pobierzDostepneTalie() const { return m_dostepneTalie; }
+QString FlashcardManager::pobierzAktualnaTalie() const { return m_aktualnaTalia; }
 // --- SLOTY (Reakcje na fizyczne kliknięcia w QML) ---
 void FlashcardManager::odwrocFiszke()
 {
@@ -78,13 +86,112 @@ void FlashcardManager::aktualizujStanDlaEkranu()
     emit odwrocenieZmienione();
 }
 
-void FlashcardManager::zaladujTestoweDane()
+void FlashcardManager::inicjalizujFolderTalii()
 {
-    m_talia.push_back({1, "회사", "Firma"});
-    m_talia.push_back({2, "회의", "Spotkanie"});
-    m_talia.push_back({3, "개발자", "Programista"});
+    QString baza = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    m_folderTalii = baza + "/talie";
 
-    aktualizujStanDlaEkranu();
+    QDir dir(m_folderTalii);
+    if (!dir.exists()) {
+        dir.mkpath(".");
+    }
+
+    // Pierwsze uruchomienie: skopiuj startową talię z zasobów .qrc przez odczyt/zapis bajtów
+    // (QFile::copy z :/ przenosi atrybut tylko-do-odczytu, co potrafi zablokować późniejsze usuwanie)
+    if (dir.entryList({"*.json"}, QDir::Files).isEmpty()) {
+        QFile zrodlo(":/fiszki.json");
+        if (zrodlo.open(QIODevice::ReadOnly)) {
+            QFile cel(m_folderTalii + "/Podstawy.json");
+            if (cel.open(QIODevice::WriteOnly)) {
+                cel.write(zrodlo.readAll());
+                cel.close();
+            }
+            zrodlo.close();
+        }
+    }
+}
+
+void FlashcardManager::odswiezListeTalii()
+{
+    QDir dir(m_folderTalii);
+    QStringList pliki = dir.entryList({"*.json"}, QDir::Files, QDir::Name);
+
+    m_dostepneTalie.clear();
+    for (const QString &plik : pliki) {
+        m_dostepneTalie.append(QFileInfo(plik).completeBaseName());
+    }
+    emit listaTaliiZmieniona();
+}
+
+void FlashcardManager::otworzTalie(const QString &nazwaTalii)
+{
+    m_aktualnaTalia = nazwaTalii;
+    emit aktualnaTaliaZmieniona();
+
+    QString sciezka = m_folderTalii + "/" + nazwaTalii + ".json";
+    wczytajZPliku(sciezka);
+}
+
+QString FlashcardManager::dodajTalieZJson(const QString &nazwaTalii, const QString &trescJson)
+{
+    // 1. Oczyszczenie nazwy pliku z niedozwolonych znaków
+    QString czystaNazwa = nazwaTalii.trimmed();
+    czystaNazwa.remove(QRegularExpression(R"([\\/:*?"<>|])"));
+    if (czystaNazwa.isEmpty()) {
+        return "Podaj nazwę talii.";
+    }
+
+    QString sciezka = m_folderTalii + "/" + czystaNazwa + ".json";
+    if (QFile::exists(sciezka)) {
+        return "Talia o tej nazwie już istnieje.";
+    }
+
+    // 2. Automatyczne usunięcie znaczników ```json ... ``` jeśli wkleisz blok prosto z LLM-a
+    QString czystyJson = trescJson.trimmed();
+    if (czystyJson.startsWith("```")) {
+        int koniecPierwszejLinii = czystyJson.indexOf('\n');
+        if (koniecPierwszejLinii != -1) {
+            czystyJson = czystyJson.mid(koniecPierwszejLinii + 1);
+        }
+        if (czystyJson.endsWith("```")) {
+            czystyJson.chop(3);
+        }
+        czystyJson = czystyJson.trimmed();
+    }
+
+    // 3. Walidacja składni i struktury JSON-a przed zapisem na dysk
+    QJsonParseError bladParsowania;
+    QJsonDocument doc = QJsonDocument::fromJson(czystyJson.toUtf8(), &bladParsowania);
+    if (bladParsowania.error != QJsonParseError::NoError) {
+        return "Błąd składni JSON: " + bladParsowania.errorString();
+    }
+    if (!doc.isArray() || doc.array().isEmpty()) {
+        return "JSON musi być niepustą tablicą [ ... ].";
+    }
+
+    for (const QJsonValue &val : doc.array()) {
+        QJsonObject obj = val.toObject();
+        if (!obj.contains("slowo") || !obj.contains("tlumaczenie")) {
+            return "Każda fiszka musi mieć pola \"slowo\" i \"tlumaczenie\".";
+        }
+    }
+
+    // 4. Zapis sformatowanego pliku i odświeżenie listy
+    QFile plik(sciezka);
+    if (!plik.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        return "Nie udało się zapisać pliku na urządzeniu.";
+    }
+    plik.write(doc.toJson(QJsonDocument::Indented));
+    plik.close();
+
+    odswiezListeTalii();
+    return ""; // Pusty string = sukces
+}
+
+void FlashcardManager::usunTalie(const QString &nazwaTalii)
+{
+    QFile::remove(m_folderTalii + "/" + nazwaTalii + ".json");
+    odswiezListeTalii();
 }
 
 void FlashcardManager::wczytajZPliku(const QString &sciezka)
